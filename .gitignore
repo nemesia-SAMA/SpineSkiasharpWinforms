@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+.DS_Store
+_ReSharper*/
+*.DotSettings.user
+
+# 本地放模型用，不要提交第三方素材
+samples/assets/local/
