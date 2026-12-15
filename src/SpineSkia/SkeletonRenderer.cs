@@ -1,12 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using SkiaSharp;
 using Spine;
 
 namespace SpineSkia
 {
-    /// <summary>贴图方式。Triangles 是标准的逐三角形绘制，Affine 是原项目的近似画法（保留用于对比）。</summary>
+    /// <summary>贴图方式。Triangles 是标准的逐三角形绘制；Affine 是原项目的近似画法，仅用于回归对比，不要用于生产。</summary>
     public enum DrawMode
     {
         Triangles,
@@ -14,324 +13,245 @@ namespace SpineSkia
     }
 
     /// <summary>
-    /// 把 <see cref="Skeleton"/> 的当前姿态画到 <see cref="SKCanvas"/> 上。
-    /// 不依赖 WinForms：任何能拿到 SKCanvas 的宿主都能用。
+    /// 旧版单模型封装。内部由共享 <see cref="SpineAsset"/> + 每实例 <see cref="SpineInstance"/> 实现；
+    /// 新场景代码应直接使用这两个类型，避免每个模型各自持有一份资产。
     /// </summary>
-    public sealed class SkeletonRenderer : IDisposable
+    public class SkeletonRenderer : IDisposable
     {
-        private static readonly int[] QuadTriangles = { 0, 1, 2, 2, 3, 0 };
+        private readonly SpineAsset _asset;
+        private SpineInstance _instance;
+        private SKRect _setupBounds;
+        private SKPoint _footAnchor;
+        private bool _disposed;
 
-        private readonly SKImage _image;
-        private readonly Atlas _atlas;
-        private readonly SkeletonData _data;
-        private readonly float _fitScale;
-
-        private float[] _world = new float[1024];
-        private SKPoint[] _positions = new SKPoint[256];
-        private SKPoint[] _texCoords = new SKPoint[256];
-        private SKColor[] _colors = new SKColor[256];
-
-        private float _boundsMinX, _boundsMinY, _boundsMaxX, _boundsMaxY;
-        private float _scale = 1f, _centerX, _floorY;
-
-        public Skeleton Skeleton { get; }
-        public AnimationState AnimationState { get; }
+        public Skeleton Skeleton => _instance?.Skeleton;
+        public AnimationState AnimationState => _instance?.AnimationState;
         public SpineModel Model { get; }
-        public IReadOnlyList<string> AnimationNames { get; }
+        public SpineAsset Asset => _asset;
+        public SpineInstance Instance => _instance;
+        public IReadOnlyList<string> AnimationNames => _asset.AnimationNames;
         public string AnimationName { get; private set; }
-        public DrawMode Mode { get; set; } = DrawMode.Triangles;
-        public float Speed { get; set; } = 1f;
-        public SKColor Background { get; set; } = new SKColor(30, 30, 38);
 
-        private SkeletonRenderer(SpineModel model, string animation, bool loop, float fitScale)
+        public DrawMode Mode
         {
-            Model = model ?? throw new ArgumentNullException(nameof(model));
-            _fitScale = fitScale <= 0 ? 0.92f : fitScale;
+            get => _instance?.Mode ?? DrawMode.Triangles;
+            set { if (_instance != null) _instance.Mode = value; }
+        }
 
-            _image = SKImage.FromBitmap(model.Texture);
-            _atlas = new Atlas(new StringReader(model.AtlasText), "", new SkiaTextureLoader(model.Texture));
-            _data = model.JsonText != null
-                ? new SkeletonJson(_atlas).ReadSkeletonData(new StringReader(model.JsonText))
-                : new SkeletonBinary(_atlas).ReadSkeletonData(new MemoryStream(model.SkeletonBytes));
+        public float Speed
+        {
+            get => _instance?.Speed ?? 1f;
+            set { if (_instance != null) _instance.Speed = value; }
+        }
 
-            Skeleton = new Skeleton(_data);
-            Skeleton.SetToSetupPose();
-            Skeleton.UpdateWorldTransform();
-            ComputeBounds();
+        /// <summary>兼容旧版 Draw(width,height) 的取景参数；新版 Draw(canvas, modelToCanvas) 不使用它。</summary>
+        public SpineFitOptions FitOptions { get; } = new SpineFitOptions();
 
-            AnimationState = new AnimationState(new AnimationStateData(_data));
-            var names = new List<string>();
-            foreach (var a in _data.Animations) names.Add(a.Name);
-            AnimationNames = names;
+        /// <summary>setup pose 的包围盒，单位是 Spine 世界坐标（Y 向上）。</summary>
+        public SKRect SetupBounds => _setupBounds;
 
-            AnimationName = string.IsNullOrEmpty(animation) ? PickIdleAnimation() : animation;
-            if (AnimationName != null) AnimationState.SetAnimation(0, AnimationName, loop);
-            AnimationState.Apply(Skeleton);
-            Skeleton.UpdateWorldTransform();
+        /// <summary>setup pose 的脚底锚点，单位是 Spine 世界坐标；默认是 setup bounds 的底边中点。</summary>
+        public SKPoint FootAnchor
+        {
+            get => _footAnchor;
+            set => _footAnchor = value;
+        }
+
+        protected SkeletonRenderer(SpineAsset asset, SpineModel model, string animation, bool loop)
+        {
+            _asset = asset ?? throw new ArgumentNullException(nameof(asset));
+            Model = model;
+            _asset.AddRef();
+
+            try
+            {
+                _instance = _asset.CreateInstance();
+                _setupBounds = _asset.SetupBounds;
+                _footAnchor = _asset.FootAnchor;
+                AnimationName = string.IsNullOrEmpty(animation) ? PickIdleAnimation() : animation;
+                if (AnimationName != null) _instance.SetAnimation(0, AnimationName, loop, -1f);
+            }
+            catch
+            {
+                _instance?.Dispose();
+                _instance = null;
+                _asset.Release();
+                throw;
+            }
         }
 
         public static SkeletonRenderer Create(SpineModel model, string animation = null, bool loop = true, float fitScale = 0.92f)
         {
-            return new SkeletonRenderer(model, animation, loop, fitScale);
+            if (model == null) throw new ArgumentNullException(nameof(model));
+            var asset = SpineAsset.FromModel(model);
+            try
+            {
+                return Create(asset, model, animation, loop, fitScale);
+            }
+            finally
+            {
+                // 把资产所有权交给返回值/缓存引用；失败时这里释放最后一个引用。
+                asset.Release();
+            }
         }
 
-        public void SetAnimation(string name, bool loop = true)
+        /// <summary>用共享资产创建旧版封装；封装只增加引用，不会接管资产所有权。</summary>
+        public static SkeletonRenderer Create(SpineAsset asset, string animation = null, bool loop = true, float fitScale = 0.92f)
         {
+            return Create(asset, null, animation, loop, fitScale);
+        }
+
+        private static SkeletonRenderer Create(SpineAsset asset, SpineModel model, string animation, bool loop, float fitScale)
+        {
+            var renderer = new SkeletonRenderer(asset, model, animation, loop);
+            if (fitScale > 0) renderer.FitOptions.FitScale = fitScale;
+            return renderer;
+        }
+
+        /// <summary>按当前 skin 的 setup pose 重新计算本地取景包围盒；不会改动共享资产的 Bounds。</summary>
+        public virtual void RecomputeSetupBounds()
+        {
+            ThrowIfDisposed();
+            var setup = new Skeleton(_asset.Data);
+            if (_instance.Skeleton.Skin != null) setup.SetSkin(_instance.Skeleton.Skin);
+            setup.SetToSetupPose();
+            setup.UpdateWorldTransform();
+            SpineSetupBounds.Compute(setup, out var bounds, out var anchor);
+            _setupBounds = bounds;
+            _footAnchor = anchor;
+        }
+
+        public virtual void RecomputeBounds()
+        {
+            RecomputeSetupBounds();
+        }
+
+        public virtual void SetAnimation(string name, bool loop = true)
+        {
+            ThrowIfDisposed();
             if (string.IsNullOrEmpty(name)) return;
+            _instance.SetAnimation(0, name, loop, -1f);
             AnimationName = name;
-            AnimationState.SetAnimation(0, name, loop);
-            AnimationState.Apply(Skeleton);
-            Skeleton.UpdateWorldTransform();
         }
 
-        /// <summary>推进动画。<paramref name="deltaSeconds"/> 已按 Speed 缩放前的真实秒数。</summary>
-        public void Update(float deltaSeconds)
+        public virtual void Update(float deltaSeconds)
         {
-            if (deltaSeconds < 0) deltaSeconds = 0;
-            // 防止窗口拖动/断点后一次跳太多
-            if (deltaSeconds > 0.25f) deltaSeconds = 0.25f;
-            AnimationState.Update(deltaSeconds * Speed);
-            AnimationState.Apply(Skeleton);
-            Skeleton.UpdateWorldTransform();
+            ThrowIfDisposed();
+            _instance.Update(deltaSeconds);
         }
 
-        public void Draw(SKCanvas canvas, int width, int height)
+        public virtual void Draw(SKCanvas canvas, SKMatrix modelToCanvas, SpineDrawOptions options = null)
         {
-            if (canvas == null) return;
-            if (width <= 0 || height <= 0) return;
-            canvas.Clear(Background);
-            if (width < 8 || height < 8) return;
-
-            UpdateFit(width, height);
-
-            using (var paint = new SKPaint { IsAntialias = true })
-            using (var shader = SKShader.CreateBitmap(Model.Texture, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp))
-            {
-                paint.Shader = shader;
-
-                foreach (var slot in Skeleton.DrawOrder)
-                {
-                    var attachment = slot.Attachment;
-                    if (attachment == null) continue;
-
-                    if (attachment is RegionAttachment region)
-                    {
-                        var atlasRegion = region.RendererObject as AtlasRegion;
-                        if (atlasRegion == null) continue;
-                        region.ComputeWorldVertices(slot.Bone, _world, 0);
-                        DrawSlot(canvas, paint, slot, atlasRegion, region.UVs, _world, 4, QuadTriangles, width, height);
-                    }
-                    else if (attachment is MeshAttachment mesh)
-                    {
-                        var atlasRegion = mesh.RendererObject as AtlasRegion;
-                        if (atlasRegion == null) continue;
-                        int vertexCount = mesh.WorldVerticesLength / 2;
-                        if (_world.Length < mesh.WorldVerticesLength) _world = new float[mesh.WorldVerticesLength];
-                        mesh.ComputeWorldVertices(slot, _world);
-                        DrawSlot(canvas, paint, slot, atlasRegion, mesh.UVs, _world, vertexCount, mesh.Triangles, width, height);
-                    }
-                }
-            }
+            ThrowIfDisposed();
+            _instance.Draw(canvas, modelToCanvas, options);
         }
 
-        private void DrawSlot(SKCanvas canvas, SKPaint paint, Slot slot, AtlasRegion atlasRegion,
-            float[] uvs, float[] world, int vertexCount, int[] triangles, int width, int height)
+        public virtual void Draw(SKCanvas canvas, SKMatrix modelToCanvas, bool clear)
         {
-            if (uvs == null || triangles == null || vertexCount <= 0) return;
-            if (Mode == DrawMode.Affine)
-            {
-                DrawAffine(canvas, atlasRegion, uvs, world, vertexCount, width, height);
-                return;
-            }
-
-            EnsureCapacity(vertexCount);
-            float tw = Model.Texture.Width, th = Model.Texture.Height;
-            var tint = Tint(slot);
-
-            for (int i = 0; i < vertexCount; i++)
-            {
-                _positions[i] = new SKPoint(
-                    width / 2f + (world[i * 2] - _centerX) * _scale,
-                    _floorY - (world[i * 2 + 1] - _boundsMinY) * _scale);
-                _texCoords[i] = new SKPoint(uvs[i * 2] * tw, uvs[i * 2 + 1] * th);
-                _colors[i] = tint;
-            }
-
-            // 索引必须精确到本次的三角形数量：多传的索引会引用到上一次的顶点，画出乱线。
-            var indices = new ushort[triangles.Length];
-            for (int i = 0; i < triangles.Length; i++) indices[i] = (ushort)triangles[i];
-
-            paint.BlendMode = MapBlendMode(slot.Data.BlendMode);
-            using (var vertices = SKVertices.CreateCopy(SKVertexMode.Triangles, _positions, _texCoords, _colors, indices))
-            {
-                canvas.DrawVertices(vertices, SKBlendMode.Modulate, paint);
-            }
-            paint.BlendMode = SKBlendMode.SrcOver;
+            ThrowIfDisposed();
+            _instance.Draw(canvas, modelToCanvas, clear);
         }
 
-        private void DrawAffine(SKCanvas canvas, AtlasRegion atlasRegion, float[] uvs, float[] world, int vertexCount, int width, int height)
+        /// <summary>兼容旧调用：按 <see cref="FitOptions"/> 生成取景矩阵后绘制；不会清屏。</summary>
+        public virtual void Draw(SKCanvas canvas, int width, int height)
         {
-            if (vertexCount < 3) return;
-            float tw = Model.Texture.Width, th = Model.Texture.Height;
-
-            var src = new SKPoint[3];
-            var dst = new SKPoint[3];
-            for (int i = 0; i < 3; i++)
-            {
-                src[i] = new SKPoint(uvs[i * 2] * tw, uvs[i * 2 + 1] * th);
-                dst[i] = new SKPoint(
-                    width / 2f + (world[i * 2] - _centerX) * _scale,
-                    _floorY - (world[i * 2 + 1] - _boundsMinY) * _scale);
-            }
-
-            var matrix = ComputeAffine(src[0], src[1], src[2], dst[0], dst[1], dst[2]);
-            var clipRect = SKRect.Create(
-                atlasRegion.u * tw + 0.5f,
-                atlasRegion.v * th + 0.5f,
-                (atlasRegion.u2 - atlasRegion.u) * tw - 1f,
-                (atlasRegion.v2 - atlasRegion.v) * th - 1f);
-
-            canvas.Save();
-            canvas.Concat(ref matrix);
-            canvas.ClipRect(clipRect);
-            using (var paint = new SKPaint { FilterQuality = SKFilterQuality.Medium })
-            {
-                canvas.DrawImage(_image, 0, 0, paint);
-            }
-            canvas.Restore();
+            if (canvas == null || width < 8 || height < 8) return;
+            Draw(canvas, CreateFitMatrix(width, height), null);
         }
 
-        private static SKColor Tint(Slot slot)
+        /// <summary>兼容包装：允许临时指定取景参数；不会清屏。</summary>
+        public virtual void Draw(SKCanvas canvas, int width, int height, SpineFitOptions fitOptions)
         {
-            float a = slot.A;
-            return new SKColor(
-                (byte)Math.Clamp(slot.R * 255f, 0f, 255f),
-                (byte)Math.Clamp(slot.G * 255f, 0f, 255f),
-                (byte)Math.Clamp(slot.B * 255f, 0f, 255f),
-                (byte)Math.Clamp(a * 255f, 0f, 255f));
+            if (canvas == null || width < 8 || height < 8) return;
+            Draw(canvas, CreateFitMatrix(width, height, fitOptions), null);
         }
 
-        private static SKBlendMode MapBlendMode(Spine.BlendMode mode)
+        /// <summary>
+        /// 用 setup bounds 和取景参数构造 model-to-canvas 矩阵。
+        /// 这是保留旧行为的辅助方法；嵌入式场景应优先自己传矩阵。
+        /// </summary>
+        public virtual SKMatrix CreateFitMatrix(float width, float height, SpineFitOptions options = null)
         {
-            switch (mode)
+            if (width <= 0 || height <= 0) return SKMatrix.CreateIdentity();
+
+            var fit = options ?? FitOptions;
+            float border = Math.Max(0f, fit.Border);
+            float usableWidth = width - border * 2f;
+            float usableHeight = height - border * 2f;
+            if (usableWidth <= 0 || usableHeight <= 0) return SKMatrix.CreateIdentity();
+
+            float boundsWidth = _setupBounds.Width;
+            float boundsHeight = _setupBounds.Height;
+            if (boundsWidth <= 0 || boundsHeight <= 0) boundsWidth = boundsHeight = 1f;
+
+            float fitScale = fit.FitScale > 0 ? fit.FitScale : 1f;
+            float scaleX, scaleY;
+            if (fit.PreserveAspectRatio)
             {
-                case Spine.BlendMode.Additive: return SKBlendMode.Plus;
-                case Spine.BlendMode.Multiply: return SKBlendMode.Multiply;
-                case Spine.BlendMode.Screen: return SKBlendMode.Screen;
-                default: return SKBlendMode.SrcOver;
+                scaleX = scaleY = Math.Min(usableWidth / boundsWidth, usableHeight / boundsHeight) * fitScale;
             }
-        }
-
-        private void EnsureCapacity(int vertexCount)
-        {
-            if (_positions.Length < vertexCount)
+            else
             {
-                _positions = new SKPoint[vertexCount];
-                _texCoords = new SKPoint[vertexCount];
-                _colors = new SKColor[vertexCount];
-            }
-        }
-
-        private void UpdateFit(int width, int height)
-        {
-            float bw = _boundsMaxX - _boundsMinX;
-            float bh = _boundsMaxY - _boundsMinY;
-            if (bw <= 0 || bh <= 0) bw = bh = 1;
-
-            _scale = Math.Min(width / bw, height / bh) * _fitScale;
-            _centerX = (_boundsMinX + _boundsMaxX) / 2f;
-            _floorY = height - height * 0.04f;
-        }
-
-        // 用 setup pose 算包围盒，避免动画播放时画面忽大忽小。
-        private void ComputeBounds()
-        {
-            float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
-            foreach (var slot in Skeleton.DrawOrder)
-            {
-                var attachment = slot.Attachment;
-                if (attachment == null) continue;
-
-                int vertexCount;
-                if (attachment is RegionAttachment region)
-                {
-                    region.ComputeWorldVertices(slot.Bone, _world, 0);
-                    vertexCount = 4;
-                }
-                else if (attachment is MeshAttachment mesh)
-                {
-                    vertexCount = mesh.WorldVerticesLength / 2;
-                    if (_world.Length < mesh.WorldVerticesLength) _world = new float[mesh.WorldVerticesLength];
-                    mesh.ComputeWorldVertices(slot, _world);
-                }
-                else
-                {
-                    continue;
-                }
-
-                for (int i = 0; i < vertexCount; i++)
-                {
-                    float x = _world[i * 2];
-                    float y = _world[i * 2 + 1];
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                    if (y < minY) minY = y;
-                    if (y > maxY) maxY = y;
-                }
+                scaleX = usableWidth / boundsWidth * fitScale;
+                scaleY = usableHeight / boundsHeight * fitScale;
             }
 
-            if (minX == float.MaxValue || minY == float.MaxValue)
-            {
-                _boundsMinX = _boundsMinY = 0;
-                _boundsMaxX = _boundsMaxY = 100;
-                return;
-            }
+            float scaledWidth = boundsWidth * scaleX;
+            float scaledHeight = boundsHeight * scaleY;
 
-            _boundsMinX = minX;
-            _boundsMinY = minY;
-            _boundsMaxX = maxX;
-            _boundsMaxY = maxY;
-        }
+            float left = fit.HorizontalAlignment == SpineFitAlignment.Start
+                ? border
+                : fit.HorizontalAlignment == SpineFitAlignment.End
+                    ? width - border - scaledWidth
+                    : width / 2f - scaledWidth / 2f;
 
-        private string PickIdleAnimation()
-        {
-            foreach (var a in _data.Animations)
-            {
-                if (a.Name != null && (a.Name.IndexOf("idle", StringComparison.OrdinalIgnoreCase) >= 0 || a.Name.Contains("待机")))
-                    return a.Name;
-            }
-            return _data.Animations.Count > 0 ? _data.Animations.Items[0].Name : null;
-        }
+            float floorY;
+            if (fit.VerticalAlignment == SpineFitAlignment.Start)
+                floorY = border + scaledHeight;
+            else if (fit.VerticalAlignment == SpineFitAlignment.Center)
+                floorY = height / 2f + scaledHeight / 2f;
+            else
+                floorY = height - border - usableHeight * Math.Clamp(fit.BottomMargin, 0f, 1f);
 
-        private static SKMatrix ComputeAffine(SKPoint s0, SKPoint s1, SKPoint s2, SKPoint d0, SKPoint d1, SKPoint d2)
-        {
-            float denom = s0.X * (s1.Y - s2.Y) + s1.X * (s2.Y - s0.Y) + s2.X * (s0.Y - s1.Y);
-            if (Math.Abs(denom) < 1e-6f) return SKMatrix.CreateIdentity();
-
-            float a = (d0.X * (s1.Y - s2.Y) + d1.X * (s2.Y - s0.Y) + d2.X * (s0.Y - s1.Y)) / denom;
-            float b = (d0.X * (s2.X - s1.X) + d1.X * (s0.X - s2.X) + d2.X * (s1.X - s0.X)) / denom;
-            float c = d0.X - a * s0.X - b * s0.Y;
-            float d = (d0.Y * (s1.Y - s2.Y) + d1.Y * (s2.Y - s0.Y) + d2.Y * (s0.Y - s1.Y)) / denom;
-            float e = (d0.Y * (s2.X - s1.X) + d1.Y * (s0.X - s2.X) + d2.Y * (s1.X - s0.X)) / denom;
-            float f = d0.Y - d * s0.X - e * s0.Y;
+            float transX = left - _setupBounds.Left * scaleX;
+            float transY = floorY + _setupBounds.Top * scaleY;
 
             return new SKMatrix
             {
-                ScaleX = a,
-                SkewX = b,
-                TransX = c,
-                SkewY = d,
-                ScaleY = e,
-                TransY = f,
+                ScaleX = scaleX,
+                SkewX = 0,
+                TransX = transX,
+                SkewY = 0,
+                ScaleY = -scaleY,
+                TransY = transY,
                 Persp0 = 0,
                 Persp1 = 0,
                 Persp2 = 1,
             };
         }
 
-        public void Dispose()
+        private string PickIdleAnimation()
         {
-            _image?.Dispose();
+            foreach (var name in _asset.AnimationNames)
+            {
+                if (name != null && (name.IndexOf("idle", StringComparison.OrdinalIgnoreCase) >= 0 || name.Contains("待机")))
+                    return name;
+            }
+            return _asset.AnimationNames.Count > 0 ? _asset.AnimationNames[0] : null;
+        }
+
+        private void ThrowIfDisposed()
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(SkeletonRenderer));
+        }
+
+        public virtual void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _instance?.Dispose();
+            _instance = null;
+            _asset.Release();
         }
     }
 }

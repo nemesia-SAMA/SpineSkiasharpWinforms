@@ -1,0 +1,36 @@
+{
+  "skeleton": {
+    "hash": "rot",
+    "spine": "3.8.99",
+    "width": 4,
+    "height": 2
+  },
+  "bones": [
+    {
+      "name": "root"
+    }
+  ],
+  "slots": [
+    {
+      "name": "slot",
+      "bone": "root",
+      "attachment": "region"
+    }
+  ],
+  "skins": [
+    {
+      "name": "default",
+      "attachments": {
+        "slot": {
+          "region": {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 2
+          }
+        }
+      }
+    }
+  ],
+  "animations": {}
+}

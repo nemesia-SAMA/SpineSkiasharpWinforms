@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using SkiaSharp;
 
 namespace SpineSkia
@@ -74,11 +75,34 @@ namespace SpineSkia
                 skeleton.CopyTo(ms);
                 var bitmap = SKBitmap.Decode(texture);
                 if (bitmap == null) throw new InvalidDataException("无法解码贴图流");
-                using (var reader = new StreamReader(atlas, System.Text.Encoding.UTF8, true, 1024, true))
+                try
                 {
-                    return new SpineModel(name, bitmap, reader.ReadToEnd(), ms.ToArray());
+                    string atlasText;
+                    using (var reader = new StreamReader(atlas, Encoding.UTF8, true, 1024, true))
+                        atlasText = reader.ReadToEnd();
+
+                    byte[] bytes = ms.ToArray();
+                    string jsonText = TryDecodeJson(bytes);
+                    return new SpineModel(name, bitmap, atlasText,
+                        jsonText == null ? bytes : null, jsonText);
+                }
+                catch
+                {
+                    bitmap.Dispose();
+                    throw;
                 }
             }
+        }
+
+        private static string TryDecodeJson(byte[] bytes)
+        {
+            int index = 0;
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) index = 3;
+            while (index < bytes.Length && (bytes[index] == 0x20 || bytes[index] == 0x09 ||
+                                            bytes[index] == 0x0A || bytes[index] == 0x0D))
+                index++;
+            if (index >= bytes.Length || bytes[index] != (byte)'{') return null;
+            return Encoding.UTF8.GetString(bytes);
         }
 
         // 图集第一页的文件名写在 .atlas 的第一行（可能带空白行）。

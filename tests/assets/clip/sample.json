@@ -1,0 +1,290 @@
+{
+  "skeleton": {
+    "hash": "sample",
+    "spine": "3.8.99",
+    "x": -120,
+    "y": -80,
+    "width": 240,
+    "height": 380,
+    "images": ""
+  },
+  "bones": [
+    {
+      "name": "root"
+    },
+    {
+      "name": "hip",
+      "parent": "root",
+      "y": 70
+    },
+    {
+      "name": "torso",
+      "parent": "hip"
+    },
+    {
+      "name": "head",
+      "parent": "torso",
+      "y": 90
+    },
+    {
+      "name": "armL",
+      "parent": "torso",
+      "x": 48,
+      "y": 58,
+      "rotation": -14
+    },
+    {
+      "name": "armR",
+      "parent": "torso",
+      "x": -48,
+      "y": 58,
+      "rotation": 14
+    },
+    {
+      "name": "legL",
+      "parent": "hip",
+      "x": 20,
+      "y": -10
+    },
+    {
+      "name": "legR",
+      "parent": "hip",
+      "x": -20,
+      "y": -10
+    },
+    {
+      "name": "weapon",
+      "parent": "armR",
+      "y": -70,
+      "rotation": 8
+    }
+  ],
+  "slots": [
+    {
+      "name": "clipSlot",
+      "bone": "root",
+      "attachment": "clip"
+    },
+    {
+      "name": "legR",
+      "bone": "legR",
+      "attachment": "leg"
+    },
+    {
+      "name": "legL",
+      "bone": "legL",
+      "attachment": "leg"
+    },
+    {
+      "name": "armR",
+      "bone": "armR",
+      "attachment": "arm"
+    },
+    {
+      "name": "torso",
+      "bone": "torso",
+      "attachment": "body"
+    },
+    {
+      "name": "head",
+      "bone": "head",
+      "attachment": "head"
+    },
+    {
+      "name": "weapon",
+      "bone": "weapon",
+      "attachment": "sword"
+    },
+    {
+      "name": "armL",
+      "bone": "armL",
+      "attachment": "arm"
+    }
+  ],
+  "skins": [
+    {
+      "name": "default",
+      "attachments": {
+        "legR": {
+          "leg": {
+            "x": 0,
+            "y": -52,
+            "width": 56,
+            "height": 120
+          }
+        },
+        "legL": {
+          "leg": {
+            "x": 0,
+            "y": -52,
+            "width": 56,
+            "height": 120
+          }
+        },
+        "armR": {
+          "arm": {
+            "x": 0,
+            "y": -46,
+            "width": 48,
+            "height": 120
+          }
+        },
+        "torso": {
+          "body": {
+            "x": 0,
+            "y": 20,
+            "width": 128,
+            "height": 160
+          }
+        },
+        "head": {
+          "head": {
+            "x": 0,
+            "y": 40,
+            "width": 128,
+            "height": 128
+          }
+        },
+        "weapon": {
+          "sword": {
+            "x": 0,
+            "y": 0,
+            "width": 40,
+            "height": 160
+          }
+        },
+        "armL": {
+          "arm": {
+            "x": 0,
+            "y": -46,
+            "width": 48,
+            "height": 120,
+            "scaleX": -1
+          }
+        },
+        "clipSlot": {
+          "clip": {
+            "type": "clipping",
+            "end": "armL",
+            "vertexCount": 4,
+            "vertices": [
+              -20,
+              -200,
+              200,
+              -200,
+              200,
+              400,
+              -20,
+              400
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "animations": {
+    "idle": {
+      "bones": {
+        "root": {
+          "translate": [
+            {
+              "time": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "time": 1,
+              "x": 0,
+              "y": 4
+            },
+            {
+              "time": 2,
+              "x": 0,
+              "y": 0
+            }
+          ]
+        },
+        "torso": {
+          "rotate": [
+            {
+              "time": 0,
+              "angle": 0
+            },
+            {
+              "time": 1,
+              "angle": 2
+            },
+            {
+              "time": 2,
+              "angle": 0
+            }
+          ]
+        },
+        "head": {
+          "rotate": [
+            {
+              "time": 0,
+              "angle": 0
+            },
+            {
+              "time": 1,
+              "angle": -3
+            },
+            {
+              "time": 2,
+              "angle": 0
+            }
+          ]
+        },
+        "armL": {
+          "rotate": [
+            {
+              "time": 0,
+              "angle": -12
+            },
+            {
+              "time": 1,
+              "angle": -17
+            },
+            {
+              "time": 2,
+              "angle": -12
+            }
+          ]
+        },
+        "armR": {
+          "rotate": [
+            {
+              "time": 0,
+              "angle": 12
+            },
+            {
+              "time": 1,
+              "angle": 17
+            },
+            {
+              "time": 2,
+              "angle": 12
+            }
+          ]
+        },
+        "weapon": {
+          "rotate": [
+            {
+              "time": 0,
+              "angle": 8
+            },
+            {
+              "time": 1,
+              "angle": 12
+            },
+            {
+              "time": 2,
+              "angle": 8
+            }
+          ]
+        }
+      }
+    }
+  }
+}

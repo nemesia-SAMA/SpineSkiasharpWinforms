@@ -3,40 +3,35 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
 using SkiaSharp;
+using SkiaSharp.Views.Desktop;
 
 namespace SpineSkia.WinForms
 {
     /// <summary>
-    /// 一个 WinForms 控件：用 SkiaSharp 把 Spine 骨骼动画渲染成位图显示出来。
-    /// 控件本身只负责“什么时候画、画多大”，真正的绘制在 <see cref="SkeletonRenderer"/> 里。
+    /// WinForms 薄宿主。它只负责时间推进、让 SKControl 提供 SKCanvas，并把画布交给
+    /// <see cref="SkeletonRenderer"/> 绘制；不再自建 SKSurface、不 Snapshot、不转 GDI。
     /// </summary>
-    public sealed class SpineView : Control
+    public class SpineView : SKControl
     {
         private readonly System.Windows.Forms.Timer _timer;
         private readonly Stopwatch _clock = new Stopwatch();
 
         private SkeletonRenderer _renderer;
         private SpineModel _ownedModel;
-        private Bitmap _bitmap;
         private long _lastTicks;
+        private bool _paused;
         private Color _backgroundColor = Color.FromArgb(30, 30, 38);
+        private Color _borderColor = Color.Empty;
+        private int _borderWidth;
 
         public SpineView()
         {
-            SetStyle(
-                ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.UserPaint |
-                ControlStyles.Opaque |
-                ControlStyles.OptimizedDoubleBuffer |
-                ControlStyles.ResizeRedraw, true);
-
             BackColor = _backgroundColor;
-
             _timer = new System.Windows.Forms.Timer { Interval = 33 };
             _timer.Tick += OnTick;
         }
 
-        /// <summary>渲染用背景色（同时用作控件背景）。</summary>
+        /// <summary>宿主清屏色；core 不持有背景色。</summary>
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public Color BackgroundColor
         {
@@ -45,7 +40,34 @@ namespace SpineSkia.WinForms
             {
                 _backgroundColor = value;
                 BackColor = value;
-                if (_renderer != null) _renderer.Background = ToSkColor(value);
+                Invalidate();
+            }
+        }
+
+        /// <summary>取景参数（缩放、对齐、底部留白、取景边框内缩）。</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public SpineFitOptions FitOptions { get; } = new SpineFitOptions();
+
+        /// <summary>控件可视边框颜色；BorderWidth &gt; 0 时在 SKCanvas 上绘制。</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public Color BorderColor
+        {
+            get => _borderColor;
+            set
+            {
+                _borderColor = value;
+                Invalidate();
+            }
+        }
+
+        /// <summary>控件可视边框宽度（逻辑像素）。默认 0。</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public int BorderWidth
+        {
+            get => _borderWidth;
+            set
+            {
+                _borderWidth = Math.Max(0, value);
                 Invalidate();
             }
         }
@@ -53,55 +75,56 @@ namespace SpineSkia.WinForms
         /// <summary>内部渲染器，可用来切动画、改绘制模式。</summary>
         public SkeletonRenderer Renderer => _renderer;
 
-        /// <summary>暂停/继续刷新。</summary>
+        /// <summary>暂停/继续刷新。暂停时会停表并清空 _lastTicks，恢复时不会把暂停时间当作 delta。</summary>
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public bool Paused
         {
-            get => !_timer.Enabled;
+            get => _paused;
             set
             {
-                if (value) _timer.Stop();
-                else if (_renderer != null) _timer.Start();
+                if (_paused == value) return;
+                _paused = value;
+                if (value)
+                {
+                    _timer.Stop();
+                    _clock.Stop();
+                    _lastTicks = 0;
+                }
+                else if (_renderer != null)
+                {
+                    _lastTicks = 0;
+                    _clock.Start();
+                    _timer.Start();
+                }
             }
         }
 
-        /// <summary>动画播放速度倍率。</summary>
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public float AnimationSpeed
         {
             get => _renderer?.Speed ?? 1f;
-            set
-            {
-                if (_renderer != null) _renderer.Speed = value;
-            }
+            set { if (_renderer != null) _renderer.Speed = value; }
         }
 
-        /// <summary>绘制方式（三角形 / 仿射）。</summary>
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public DrawMode Mode
         {
             get => _renderer?.Mode ?? DrawMode.Triangles;
-            set
-            {
-                if (_renderer != null) _renderer.Mode = value;
-            }
+            set { if (_renderer != null) _renderer.Mode = value; }
         }
 
         /// <summary>加载模型并开始播放。<paramref name="animation"/> 为空时自动找 idle/待机。</summary>
         public void Load(SpineModel model, string animation = null)
         {
             if (model == null) throw new ArgumentNullException(nameof(model));
+            AttachRenderer(SkeletonRenderer.Create(model, animation), null);
+        }
 
-            Stop();
-            DisposeRenderer();
-
-            _ownedModel = null;
-            _renderer = SkeletonRenderer.Create(model, animation);
-            _renderer.Background = ToSkColor(BackgroundColor);
-            _lastTicks = 0;
-            _clock.Restart();
-            _timer.Start();
-            Invalidate();
+        /// <summary>加载共享资产；视图只持有引用，不接管资产所有权。</summary>
+        public void Load(SpineAsset asset, string animation = null)
+        {
+            if (asset == null) throw new ArgumentNullException(nameof(asset));
+            AttachRenderer(SkeletonRenderer.Create(asset, animation), null);
         }
 
         /// <summary>从磁盘加载（.skel/.atlas/.png 同目录同名），控件负责释放模型。</summary>
@@ -110,8 +133,7 @@ namespace SpineSkia.WinForms
             var model = SpineModel.FromFiles(skeletonPath, atlasPath, texturePath);
             try
             {
-                Load(model, animation);
-                _ownedModel = model;
+                AttachRenderer(SkeletonRenderer.Create(model, animation), model);
             }
             catch
             {
@@ -120,25 +142,57 @@ namespace SpineSkia.WinForms
             }
         }
 
+        /// <summary>加载失败时返回诊断结果而不是抛异常。</summary>
+        public SpineLoadResult TryLoad(string skeletonPath, string atlasPath = null, string texturePath = null, string animation = null)
+        {
+            try
+            {
+                Load(skeletonPath, atlasPath, texturePath, animation);
+                return SpineLoadResult.Ok(_renderer.Asset);
+            }
+            catch (Exception exception)
+            {
+                return SpineLoadResult.FromException(exception);
+            }
+        }
+
         /// <summary>卸载模型并停止刷新。</summary>
         public void Unload()
         {
             Stop();
             DisposeRenderer();
+            _lastTicks = 0;
+            Invalidate();
         }
 
-        /// <summary>立刻推进 0 秒并重绘一帧（截图 / 自动化测试用）。</summary>
+        /// <summary>立刻推进 0 秒并请求一次同步重绘（截图/自动化测试用）。</summary>
         public void RenderNow()
         {
             if (_renderer == null) return;
             _renderer.Update(0);
-            Render();
+            Invalidate();
+            Refresh();
+        }
+
+        private void AttachRenderer(SkeletonRenderer renderer, SpineModel ownedModel)
+        {
+            Stop();
+            DisposeRenderer();
+
+            _renderer = renderer;
+            _ownedModel = ownedModel;
+            _lastTicks = 0;
+            _clock.Restart();
+            if (_paused) _clock.Stop();
+            else _timer.Start();
+            Invalidate();
         }
 
         private void Stop()
         {
             _timer.Stop();
             _clock.Stop();
+            _lastTicks = 0;
         }
 
         private void DisposeRenderer()
@@ -147,8 +201,6 @@ namespace SpineSkia.WinForms
             _renderer = null;
             _ownedModel?.Dispose();
             _ownedModel = null;
-            _bitmap?.Dispose();
-            _bitmap = null;
         }
 
         private void OnTick(object sender, EventArgs e)
@@ -161,68 +213,36 @@ namespace SpineSkia.WinForms
             _lastTicks = now;
 
             _renderer.Update(dt);
-            Render();
-        }
-
-        private void Render()
-        {
-            int w = PixelWidth;
-            int h = PixelHeight;
-
-            using (var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul)))
-            {
-                _renderer.Draw(surface.Canvas, w, h);
-
-                using (var image = surface.Snapshot())
-                using (var skBitmap = SKBitmap.FromImage(image))
-                {
-                    var next = ToGdiBitmap(skBitmap);
-                    var old = _bitmap;
-                    _bitmap = next;
-                    old?.Dispose();
-                }
-            }
-
             Invalidate();
         }
 
-        private int PixelWidth => Math.Max(1, (int)Math.Round(Width * DeviceDpi / 96.0));
-        private int PixelHeight => Math.Max(1, (int)Math.Round(Height * DeviceDpi / 96.0));
-
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void OnPaintSurface(SKPaintSurfaceEventArgs e)
         {
-            e.Graphics.Clear(BackColor);
-            if (_bitmap != null) e.Graphics.DrawImage(_bitmap, 0, 0, Width, Height);
-        }
+            base.OnPaintSurface(e);
 
-        private static Bitmap ToGdiBitmap(SKBitmap skBitmap)
-        {
-            int w = skBitmap.Width, h = skBitmap.Height;
-            var bitmap = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            var data = bitmap.LockBits(
-                new Rectangle(0, 0, w, h),
-                System.Drawing.Imaging.ImageLockMode.WriteOnly,
-                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            var canvas = e.Surface.Canvas;
+            canvas.Clear(ToSkColor(BackgroundColor));
 
-            int srcStride = skBitmap.RowBytes;
-            int rowBytes = w * 4;
-            var row = new byte[rowBytes];
-            IntPtr srcPtr = skBitmap.GetPixels();
-
-            try
+            if (_renderer != null)
             {
-                for (int y = 0; y < h; y++)
+                var matrix = _renderer.CreateFitMatrix(e.Info.Width, e.Info.Height, FitOptions);
+                _renderer.Draw(canvas, matrix);
+            }
+
+            if (_borderWidth > 0 && _borderColor.A > 0 && e.Info.Width > 0 && e.Info.Height > 0)
+            {
+                using (var paint = new SKPaint
                 {
-                    System.Runtime.InteropServices.Marshal.Copy(IntPtr.Add(srcPtr, y * srcStride), row, 0, rowBytes);
-                    System.Runtime.InteropServices.Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * data.Stride), rowBytes);
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = _borderWidth,
+                    Color = ToSkColor(_borderColor),
+                    IsAntialias = false,
+                })
+                {
+                    float half = _borderWidth / 2f;
+                    canvas.DrawRect(new SKRect(half, half, e.Info.Width - half, e.Info.Height - half), paint);
                 }
             }
-            finally
-            {
-                bitmap.UnlockBits(data);
-            }
-
-            return bitmap;
         }
 
         private static SKColor ToSkColor(Color c) => new SKColor(c.R, c.G, c.B, c.A);

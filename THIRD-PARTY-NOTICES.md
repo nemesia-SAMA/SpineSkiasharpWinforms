@@ -66,3 +66,12 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 `.json` / `.atlas` / `.png` 均为本仓库自绘/自写，随本仓库按 MIT 分发。
 请不要把第三方游戏（如《明日方舟》等）提取的 Spine 素材提交到本仓库。
+
+## 4. SkiaSharp.Views.WindowsForms 与 OpenTK（传递依赖）
+
+- `SkiaSharp.Views.WindowsForms` 2.88.8：SkiaSharp 项目，MIT；提供 `SKControl`。
+- `OpenTK` 3.1.0 / `OpenTK.GLControl` 3.1.0：Open Toolkit Team 的 MIT/X11 许可，
+  是 `SkiaSharp.Views.WindowsForms` 2.88.8 的 NuGet 传递依赖（用于 `SKGLControl`）。
+  本仓库**只使用 `SKControl`**，不调用 OpenTK/GL 路径，也没有把 OpenTK 当作本项目自有代码。
+  NuGet 会在还原时拉取它们；如果发布环境不希望携带这些依赖，可以在宿主项目里排除对应的
+  `SkiaSharp.Views.WindowsForms` 包，改用自己平台的 Skia surface/swapchain（核心 `SKCanvas` 接口不变）。

@@ -24,6 +24,11 @@ namespace SpineSkia.Render
                 Console.WriteLine("  --mode triangles|affine   绘制方式（默认 triangles）");
                 Console.WriteLine("  --size <WxH>       画布尺寸（默认 400x520）");
                 Console.WriteLine("  --bg <RRGGBB>      背景色（默认 1E1E26）");
+                Console.WriteLine("  --fit-scale <n>     取景缩放系数（默认 0.92）");
+                Console.WriteLine("  --margin <n>        底部留白比例（默认 0.04）");
+                Console.WriteLine("  --border <px>       取景四周留白（默认 0）");
+                Console.WriteLine("  --halign start|center|end   水平对齐（默认 center）");
+                Console.WriteLine("  --valign start|center|end   垂直对齐（默认 end）");
                 return 1;
             }
 
@@ -35,6 +40,7 @@ namespace SpineSkia.Render
             var mode = DrawMode.Triangles;
             int width = 400, height = 520;
             var background = new SKColor(30, 30, 38);
+            var fitOptions = new SpineFitOptions();
 
             for (int i = 1; i < args.Length; i++)
             {
@@ -57,6 +63,11 @@ namespace SpineSkia.Render
                             byte.Parse(hex.Substring(2, 2), NumberStyles.HexNumber),
                             byte.Parse(hex.Substring(4, 2), NumberStyles.HexNumber));
                         break;
+                    case "--fit-scale": fitOptions.FitScale = float.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                    case "--margin": fitOptions.BottomMargin = float.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                    case "--border": fitOptions.Border = float.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                    case "--halign": fitOptions.HorizontalAlignment = ParseAlignment(args[++i]); break;
+                    case "--valign": fitOptions.VerticalAlignment = ParseAlignment(args[++i]); break;
                     default:
                         Console.Error.WriteLine("未知参数: " + args[i]);
                         return 2;
@@ -66,13 +77,14 @@ namespace SpineSkia.Render
             if (frames < 1) frames = 1;
             Directory.CreateDirectory(outDir);
 
-            using (var model = SpineModel.FromFiles(skeletonPath))
-            using (var renderer = SkeletonRenderer.Create(model, animation))
+            using (var asset = SpineAsset.FromFiles(skeletonPath))
+            using (var renderer = SkeletonRenderer.Create(asset, animation))
             {
                 renderer.Mode = mode;
-                renderer.Background = background;
+                // 离线按 --fps 精确推进；不做实时场景的 0.25s 防跳帧钳制。
+                renderer.Instance.MaxDeltaTime = 0f;
 
-                Console.WriteLine($"model: {model.Name}  texture: {model.Texture.Width}x{model.Texture.Height}");
+                Console.WriteLine($"model: {asset.Name}  pages: {asset.PageCount}  bounds: {asset.SetupBounds.Width:0.##}x{asset.SetupBounds.Height:0.##}");
                 Console.WriteLine($"animations: {string.Join(", ", renderer.AnimationNames)}");
                 Console.WriteLine($"playing: {renderer.AnimationName ?? "(setup pose)"}  mode: {mode}");
 
@@ -83,12 +95,13 @@ namespace SpineSkia.Render
 
                     using (var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul)))
                     {
-                        renderer.Draw(surface.Canvas, width, height);
+                        surface.Canvas.Clear(background);
+                        renderer.Draw(surface.Canvas, renderer.CreateFitMatrix(width, height, fitOptions));
                         using (var image = surface.Snapshot())
                         using (var data = image.Encode(SKEncodedImageFormat.Png, 100))
                         {
                             string path = Path.Combine(outDir, $"{baseName}_{f:000}.png");
-                            using (var stream = File.OpenWrite(path)) data.SaveTo(stream);
+                            using (var stream = File.Create(path)) data.SaveTo(stream);
                             Console.WriteLine("wrote " + path);
                         }
                     }
@@ -96,6 +109,14 @@ namespace SpineSkia.Render
             }
 
             return 0;
+        }
+
+        private static SpineFitAlignment ParseAlignment(string value)
+        {
+            if (string.Equals(value, "start", StringComparison.OrdinalIgnoreCase)) return SpineFitAlignment.Start;
+            if (string.Equals(value, "center", StringComparison.OrdinalIgnoreCase)) return SpineFitAlignment.Center;
+            if (string.Equals(value, "end", StringComparison.OrdinalIgnoreCase)) return SpineFitAlignment.End;
+            throw new ArgumentException("无效对齐方式: " + value);
         }
     }
 }
